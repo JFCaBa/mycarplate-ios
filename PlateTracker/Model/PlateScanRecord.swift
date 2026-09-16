@@ -31,6 +31,9 @@ struct Sighting: Codable {
 
 struct PlateScanRecord: Codable {
     let plate: String
+    /// Country selected when the plate was captured. Optional so records made
+    /// by older app versions remain decodable.
+    var country: PlateCountry? = nil
     var vehicleData: VehicleData?
     var sightings: [Sighting]
     var lastLookupAttempt: Date?

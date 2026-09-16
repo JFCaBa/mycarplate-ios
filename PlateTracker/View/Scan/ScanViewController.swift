@@ -30,6 +30,12 @@ final class ScanViewController: UIViewController {
 
     private let queuePanel = QueuePanelView()
     private let zoomControl = CameraZoomControlView()
+    private lazy var countryButton = UIBarButtonItem(
+        title: "",
+        style: .plain,
+        target: self,
+        action: #selector(showCountryPicker)
+    )
     private let flashOverlay: UIView = {
         let view = UIView()
         view.backgroundColor = .white
@@ -59,6 +65,7 @@ final class ScanViewController: UIViewController {
             target: self,
             action: #selector(enterSleepMode)
         )
+        navigationItem.leftBarButtonItem = countryButton
 
         NotificationCenter.default.addObserver(
             self,
@@ -149,6 +156,14 @@ final class ScanViewController: UIViewController {
     }
 
     private func bindViewModel() {
+        Publishers.CombineLatest(viewModel.$selectedCountry, viewModel.$availableCountries)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] country, _ in
+                self?.countryButton.title = "\(country.flag) \(country.rawValue)"
+                self?.countryButton.accessibilityLabel = "Country: \(country.displayName)"
+            }
+            .store(in: &subscriptions)
+
         viewModel.$detectedPlate
             .receive(on: RunLoop.main)
             .sink { plate in
@@ -359,6 +374,18 @@ final class ScanViewController: UIViewController {
         window.rootViewController = overlay
         window.makeKeyAndVisible()
         sleepWindow = window
+    }
+
+    @objc private func showCountryPicker() {
+        let alert = UIAlertController(title: "Select Country", message: nil, preferredStyle: .actionSheet)
+        for country in viewModel.availableCountries {
+            alert.addAction(UIAlertAction(title: country.menuLabel, style: .default) { [weak self] _ in
+                self?.viewModel.selectCountry(country)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.popoverPresentationController?.barButtonItem = countryButton
+        present(alert, animated: true)
     }
 
     private func exitSleepMode() {

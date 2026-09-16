@@ -8,7 +8,7 @@ import Combine
 
 protocol VehicleFetching {
     func fetchVehicle(plate: String,
-                      country: String,
+                      country: PlateCountry,
                       latitude: Double?,
                       longitude: Double?) -> AnyPublisher<VehicleData, NetworkError>
 }

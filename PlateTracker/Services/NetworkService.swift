@@ -44,17 +44,32 @@ final class NetworkService {
 
     private init() {}
 
+    func fetchCountries() -> AnyPublisher<[PlateCountry], NetworkError> {
+        let response: AnyPublisher<CountriesResponse, NetworkError> = fetch(
+            urlString: "\(baseURL)/api/v1/countries"
+        )
+        return response
+            .map { payload in
+                guard payload.success else { return [] }
+                var seen = Set<PlateCountry>()
+                return (payload.data ?? [])
+                    .compactMap { PlateCountry(rawValue: $0.code.uppercased()) }
+                    .filter { seen.insert($0).inserted }
+            }
+            .eraseToAnyPublisher()
+    }
+
     func fetchVehicle(plate: String,
-                      country: String = "ES",
+                      country: PlateCountry,
                       latitude: Double? = nil,
                       longitude: Double? = nil) -> AnyPublisher<VehicleData, NetworkError> {
-        let encodedPlate = plate.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? plate
-        var urlString = "\(baseURL)/api/v1/vehicle?plate=\(encodedPlate)&country=\(country)"
-        if let latitude = latitude, let longitude = longitude {
-            urlString += "&lat=\(latitude)&lng=\(longitude)"
-        }
-
-        guard let url = URL(string: urlString) else {
+        guard let url = VehicleRequestURL.make(
+            baseURL: baseURL,
+            plate: plate,
+            country: country,
+            latitude: latitude,
+            longitude: longitude
+        ) else {
             return Fail(error: NetworkError.invalidURL).eraseToAnyPublisher()
         }
 
@@ -126,5 +141,27 @@ final class NetworkService {
                 }
             }
             .eraseToAnyPublisher()
+    }
+}
+
+enum VehicleRequestURL {
+    static func make(baseURL: String,
+                     plate: String,
+                     country: PlateCountry,
+                     latitude: Double? = nil,
+                     longitude: Double? = nil) -> URL? {
+        guard var components = URLComponents(string: "\(baseURL)/api/v1/vehicle") else {
+            return nil
+        }
+        var queryItems = [
+            URLQueryItem(name: "plate", value: plate),
+            URLQueryItem(name: "country", value: country.rawValue),
+        ]
+        if let latitude, let longitude {
+            queryItems.append(URLQueryItem(name: "lat", value: String(latitude)))
+            queryItems.append(URLQueryItem(name: "lng", value: String(longitude)))
+        }
+        components.queryItems = queryItems
+        return components.url
     }
 }

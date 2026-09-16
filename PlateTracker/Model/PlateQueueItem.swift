@@ -18,7 +18,7 @@ struct PlateQueueItem: Equatable, Codable {
     }
 
     let plate: String
-    let country: String
+    let country: PlateCountry
     let location: CodableCoordinate?
     let enqueuedAt: Date
     let capturedFrameFileName: String?

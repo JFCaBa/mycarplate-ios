@@ -5,6 +5,7 @@
 
 import UIKit
 import UniformTypeIdentifiers
+import Combine
 
 final class SettingsViewController: UITableViewController {
 
@@ -39,15 +40,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     private var scanViewModel: ScanViewModel!
-
-    private let countries: [(PlateCountry, String)] = [
-        (.spain, "🇪🇸 Spain"),
-        (.portugal, "🇵🇹 Portugal"),
-        (.france, "🇫🇷 France"),
-        (.uk, "🇬🇧 United Kingdom"),
-        (.netherlands, "🇳🇱 Netherlands"),
-        (.norway, "🇳🇴 Norway"),
-    ]
+    private var subscriptions = Set<AnyCancellable>()
 
     private let lookupSwitch = UISwitch()
     private let sendLocationSwitch = UISwitch()
@@ -103,6 +96,16 @@ final class SettingsViewController: UITableViewController {
             name: WatchlistStore.didChangeNotification,
             object: nil
         )
+
+        Publishers.CombineLatest(scanViewModel.$selectedCountry, scanViewModel.$availableCountries)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                self?.tableView.reloadRows(
+                    at: [IndexPath(row: 0, section: Section.scan.rawValue)],
+                    with: .none
+                )
+            }
+            .store(in: &subscriptions)
     }
 
     deinit {
@@ -191,9 +194,7 @@ final class SettingsViewController: UITableViewController {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: "countryCell")
         cell.imageView?.image = UIImage(systemName: "flag")
         cell.textLabel?.text = "Country"
-        let current = UserDefaults.standard.string(forKey: "selectedCountry") ?? "ES"
-        let country = PlateCountry(rawValue: current) ?? .spain
-        cell.detailTextLabel?.text = countries.first(where: { $0.0 == country })?.1
+        cell.detailTextLabel?.text = scanViewModel.selectedCountry.menuLabel
         cell.accessoryType = .disclosureIndicator
         return cell
     }
@@ -351,10 +352,9 @@ final class SettingsViewController: UITableViewController {
 
     private func showCountryPicker() {
         let alert = UIAlertController(title: "Select Country", message: nil, preferredStyle: .actionSheet)
-        for (country, label) in countries {
-            alert.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
-                UserDefaults.standard.set(country.rawValue, forKey: "selectedCountry")
-                self?.tableView.reloadData()
+        for country in scanViewModel.availableCountries {
+            alert.addAction(UIAlertAction(title: country.menuLabel, style: .default) { [weak self] _ in
+                self?.scanViewModel.selectCountry(country)
             })
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))

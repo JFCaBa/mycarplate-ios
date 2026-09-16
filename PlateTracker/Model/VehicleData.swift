@@ -58,3 +58,14 @@ struct ApiResponse: Decodable {
 struct RateLimitResponse: Decodable {
     let retryAfterSeconds: Int
 }
+
+struct SupportedCountry: Decodable {
+    let code: String
+    let label: String
+    let businessOnly: Bool?
+}
+
+struct CountriesResponse: Decodable {
+    let success: Bool
+    let data: [SupportedCountry]?
+}

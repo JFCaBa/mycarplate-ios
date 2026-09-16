@@ -132,7 +132,7 @@ private final class QueueRowCell: UITableViewCell {
     required init?(coder: NSCoder) { fatalError("init(coder:) not implemented") }
 
     func configure(with item: PlateQueueItem) {
-        plateLabel.text = item.plate
+        plateLabel.text = "\(item.plate) · \(item.country.rawValue)"
         selectionStyle = item.state == .pending ? .default : .none
         switch item.state {
         case .processing:

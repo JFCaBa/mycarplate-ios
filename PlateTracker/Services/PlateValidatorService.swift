@@ -5,13 +5,57 @@
 
 import Foundation
 
-enum PlateCountry: String, CaseIterable {
+enum PlateCountry: String, CaseIterable, Codable {
+    case bulgaria = "BG"
+    case czechRepublic = "CZ"
+    case denmark = "DK"
     case spain = "ES"
-    case portugal = "PT"
+    case finland = "FI"
     case france = "FR"
-    case uk = "UK"
+    case croatia = "HR"
+    case ireland = "IE"
+    case italy = "IT"
+    case lithuania = "LT"
+    case latvia = "LV"
     case netherlands = "NL"
     case norway = "NO"
+    case poland = "PL"
+    case portugal = "PT"
+    case turkey = "TR"
+    case ukraine = "UA"
+    case uk = "UK"
+
+    var displayName: String {
+        switch self {
+        case .bulgaria: return "Bulgaria"
+        case .czechRepublic: return "Czech Republic"
+        case .denmark: return "Denmark"
+        case .spain: return "Spain"
+        case .finland: return "Finland"
+        case .france: return "France"
+        case .croatia: return "Croatia"
+        case .ireland: return "Ireland"
+        case .italy: return "Italy"
+        case .lithuania: return "Lithuania"
+        case .latvia: return "Latvia"
+        case .netherlands: return "Netherlands"
+        case .norway: return "Norway"
+        case .poland: return "Poland"
+        case .portugal: return "Portugal"
+        case .turkey: return "Türkiye"
+        case .ukraine: return "Ukraine"
+        case .uk: return "United Kingdom"
+        }
+    }
+
+    var flag: String {
+        let flagCode = self == .uk ? "GB" : rawValue
+        return flagCode.unicodeScalars.compactMap {
+            UnicodeScalar(127_397 + Int($0.value)).map(String.init)
+        }.joined()
+    }
+
+    var menuLabel: String { "\(flag) \(displayName) (\(rawValue))" }
 }
 
 final class PlateValidator {
@@ -24,32 +68,14 @@ final class PlateValidator {
         // Country codes
         "E", "ES", "F", "FR", "D", "DE", "GB", "UK", "NL",
         "N", "NO", "P", "PT", "I", "IT", "B", "BE", "A", "AT",
-        "CH", "PL", "L", "LU", "DK", "S", "SE", "FIN", "IRL",
+        "BG", "CH", "CZ", "HR", "IE", "IRL", "PL", "L", "LT", "LU",
+        "LV", "DK", "S", "SE", "FIN", "TR", "UA",
         // EU stars symbol read as the literal letters
         "EU",
         // Spanish regional badges (sometimes prefixed with E)
         "CAT", "AND", "PV", "GAL", "EUS", "VAL", "EXT",
         "ECAT", "EAND", "EPV", "EGAL", "EEUS", "EVAL",
     ]
-
-    /// Strips OCR noise from the EU blue band (country codes, regional identifiers
-    /// like CAT, AND, PV, etc.) that Vision may read as part of the plate text.
-    /// Only strips when the leading 1-4 chars match a known EU-band token AND
-    /// the remainder is itself a valid plate — so historic plates like GRAP7726
-    /// (where "GR" is a province code, not a band token) stay intact.
-    static func cleanEUBandPrefix(_ raw: String) -> String {
-        let maxStrip = min(4, raw.count - 4)
-        guard maxStrip > 0 else { return raw }
-        for length in (1...maxStrip).reversed() {
-            let prefix = String(raw.prefix(length))
-            guard euBandPrefixes.contains(prefix) else { continue }
-            let stripped = String(raw.dropFirst(length))
-            if detectCountry(plate: stripped) != nil {
-                return stripped
-            }
-        }
-        return raw
-    }
 
     /// Country-specific variant: only strips if the remainder is valid for the given country.
     static func cleanEUBandPrefix(_ raw: String, for country: PlateCountry) -> String {
@@ -88,18 +114,38 @@ final class PlateValidator {
         return raw
     }
 
-    // Mirrors api/src/providers/countryDetector.ts, with iOS-side tightenings:
+    // Mirrors the backend's explicit-country validator, with iOS-side tightenings:
     // a historic two-line motorcycle pattern, an E/D-prefix reject in isValid
     // (see below), and the omission of two patterns that admit OCR noise — the
     // E-trailer `^E\d{4}[A-Z]$` (unreachable behind the prefix guard) and the
     // catch-all `^[A-Z]{1,2}\d{4}[A-Z]{3}$` (matches non-format reads like
     // X0662CRV; legitimate prefixed reads are recovered by cleanEUBandPrefix).
     //
-    // Detection priority in allCases: ES → PT → FR → UK → NL → NO.
-    // PT is listed before NL/NO because several PT formats overlap with NL
-    // sidecodes and the shorter NO prefix pattern (see countryDetector.ts for
-    // the full overlap analysis). FR before UK: no overlap, ordering is cosmetic.
+    // This is deliberately not auto-detection: several formats overlap, so the
+    // user-selected country is always sent to the backend.
+    private static let croatianCityPrefixes: Set<String> = [
+        "BJ", "BM", "DA", "DE", "DJ", "DU", "GS", "IM", "KA", "KC", "KR", "KT",
+        "MA", "NA", "NG", "OG", "OS", "PS", "PU", "PZ", "PŽ", "RI", "SB", "SK",
+        "SL", "ST", "VK", "VT", "VU", "VZ", "VŽ", "ZD", "ZG", "KŽ", "ČK", "ŠI", "ŽU",
+        "KZ", "CK", "SI", "ZU",
+    ]
+
+    private static let irishCountyCodes: Set<String> = [
+        "C", "CE", "CN", "CW", "D", "DL", "G", "KE", "KK", "KY", "L", "LD", "LH",
+        "LM", "LS", "MH", "MN", "MO", "OY", "RN", "SO", "T", "W", "WH", "WX", "WW",
+        "TN", "TS", "LK", "WD",
+    ]
+
     private static let patterns: [PlateCountry: [String]] = [
+        .bulgaria: [
+            #"^[A-Z0-9]{4,8}$"#,
+        ],
+        .czechRepublic: [
+            #"^(?=.*[A-Z])(?=.*\d)[A-FH-PR-VX-Z0-9]{5,8}$"#,
+        ],
+        .denmark: [
+            #"^[A-Z]{2}\d{5}$"#,
+        ],
         .spain: [
             #"^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$"#,
             #"^[A-Z]{1,2}\d{4}[A-Z]{1,2}$"#,
@@ -120,6 +166,18 @@ final class PlateValidator {
         ],
         .france: [
             #"^[A-Z]{2}\d{3}[A-Z]{2}$"#,    // SIV (2009+): AB123CD after sanitize
+        ],
+        .finland: [
+            #"^[A-ZÅÄÖ]{1,3}\d{1,3}$"#,
+        ],
+        .italy: [
+            #"^[A-Z]{2}\d{3}[A-Z]{2}$"#,
+        ],
+        .lithuania: [
+            #"^[A-Z]{3}\d{3}$"#,
+        ],
+        .latvia: [
+            #"^[A-Z]{2}\d{1,4}$"#,
         ],
         .netherlands: [
             // With dashes (sidecodes 1-12)
@@ -153,6 +211,15 @@ final class PlateValidator {
         .norway: [
             #"^[A-Z]{2}\d{3,5}$"#,
         ],
+        .poland: [
+            #"^(?=.*[A-Z])(?=.*\d)[A-Z][A-Z0-9]{3,7}$"#,
+        ],
+        .turkey: [
+            #"^(?:0[1-9]|[1-7]\d|8[01])(?:[A-Z]\d{4,5}|[A-Z]{2}\d{3,4}|[A-Z]{3}\d{2,3})$"#,
+        ],
+        .ukraine: [
+            #"^[A-Z]{2}\d{4}[A-Z]{2}$"#,
+        ],
     ]
 
     static func isValid(plate: String, for country: PlateCountry) -> Bool {
@@ -164,18 +231,36 @@ final class PlateValidator {
         if country == .spain && (plate.hasPrefix("E") || plate.hasPrefix("D")) {
             return false
         }
+        if country == .croatia {
+            guard plate.count >= 5, plate.count <= 8 else { return false }
+            let prefix = String(plate.prefix(2))
+            let body = String(plate.dropFirst(2))
+            return croatianCityPrefixes.contains(prefix)
+                && body.count >= 3 && body.count <= 6
+                && body.allSatisfy { $0.isLetter || $0.isNumber }
+                && body.contains { $0.isLetter }
+        }
+        if country == .ireland {
+            let modern = firstCapture(in: plate, pattern: #"^(?:1[3-9]|[2-9]\d)[12]([A-Z]{1,2})\d{1,6}$"#)
+            let historic = firstCapture(in: plate, pattern: #"^(?:8[7-9]|9\d|0\d|1[0-2])([A-Z]{1,2})\d{1,6}$"#)
+            guard let county = modern ?? historic else { return false }
+            return irishCountyCodes.contains(county)
+        }
         guard let countryPatterns = patterns[country] else { return false }
         return countryPatterns.contains { pattern in
             plate.range(of: pattern, options: .regularExpression) != nil
         }
     }
 
-    static func detectCountry(plate: String) -> PlateCountry? {
-        for country in PlateCountry.allCases {
-            if isValid(plate: plate, for: country) {
-                return country
-            }
-        }
-        return nil
+    private static func firstCapture(in value: String, pattern: String) -> String? {
+        guard let expression = try? NSRegularExpression(pattern: pattern),
+              let match = expression.firstMatch(
+                in: value,
+                range: NSRange(value.startIndex..., in: value)
+              ),
+              match.numberOfRanges > 1,
+              let range = Range(match.range(at: 1), in: value)
+        else { return nil }
+        return String(value[range])
     }
 }

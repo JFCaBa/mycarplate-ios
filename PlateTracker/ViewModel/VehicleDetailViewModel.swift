@@ -34,8 +34,8 @@ final class VehicleDetailViewModel {
     let plate: String
     var country: String {
         record?.vehicleData?.country
-            ?? UserDefaults.standard.string(forKey: "selectedCountry")
-            ?? "ES"
+            ?? record?.country?.rawValue
+            ?? scanViewModel.selectedCountry.rawValue
     }
     var latestPhotoFileName: String? { record?.sightings.last?.photoFileName }
     var hasVehicleData: Bool { record?.vehicleData != nil }
@@ -73,15 +73,8 @@ final class VehicleDetailViewModel {
     private let scanViewModel: ScanViewModel
     private var subscriptions = Set<AnyCancellable>()
 
-    private static let countryFlags: [String: String] = [
-        "ES": "\u{1F1EA}\u{1F1F8}",
-        "UK": "\u{1F1EC}\u{1F1E7}",
-        "NL": "\u{1F1F3}\u{1F1F1}",
-        "NO": "\u{1F1F3}\u{1F1F4}"
-    ]
-
     var navigationTitle: String {
-        let flag = Self.countryFlags[country] ?? ""
+        let flag = PlateCountry(rawValue: country)?.flag ?? ""
         return "\(flag) \(plate)"
     }
 

@@ -19,6 +19,11 @@ final class ScanViewModel {
     @Published private(set) var scanRecords: [PlateScanRecord] = []
     @Published private(set) var detectedPlate: String?
     @Published private(set) var lastError: String?
+    @Published private(set) var selectedCountry: PlateCountry = {
+        let raw = UserDefaults.standard.string(forKey: "selectedCountry") ?? PlateCountry.spain.rawValue
+        return PlateCountry(rawValue: raw) ?? .spain
+    }()
+    @Published private(set) var availableCountries: [PlateCountry] = PlateCountry.allCases
     /// Fires when a known plate is sighted at a new location (>25m from its
     /// last sighting). Carries the plate so consumers can mention it in
     /// alerts/notifications.
@@ -45,11 +50,6 @@ final class ScanViewModel {
     private var currentLocation: CLLocationCoordinate2D?
     private var subscriptions = Set<AnyCancellable>()
     private var cooldownPlates: [String: Date] = [:]
-
-    private var selectedCountry: PlateCountry {
-        let raw = UserDefaults.standard.string(forKey: "selectedCountry") ?? "ES"
-        return PlateCountry(rawValue: raw) ?? .spain
-    }
 
     private var isLookupEnabled: Bool {
         if UserDefaults.standard.object(forKey: "lookupEnabled") == nil { return true }
@@ -100,6 +100,19 @@ final class ScanViewModel {
             }
             .store(in: &subscriptions)
 
+        NetworkService.shared.fetchCountries()
+            .receive(on: DispatchQueue.main)
+            .sink(receiveCompletion: { _ in
+                // Keep the complete local fallback when the catalog is offline.
+            }, receiveValue: { [weak self] countries in
+                guard let self, !countries.isEmpty else { return }
+                self.availableCountries = countries
+                if !countries.contains(self.selectedCountry) {
+                    self.selectCountry(countries.contains(.spain) ? .spain : countries[0])
+                }
+            })
+            .store(in: &subscriptions)
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleWillTerminate),
@@ -113,6 +126,11 @@ final class ScanViewModel {
     }
 
     // MARK: - Scan flow
+
+    func selectCountry(_ country: PlateCountry) {
+        selectedCountry = country
+        UserDefaults.standard.set(country.rawValue, forKey: "selectedCountry")
+    }
 
     func processRecognizedText(_ text: String, capturedFrame: UIImage?) {
         // Drop spaces, dashes, dots, slashes — anything that isn't a letter or
@@ -134,8 +152,6 @@ final class ScanViewModel {
         // and skipped from map views.
         let location = currentLocation
         let codableLocation = location.map(CodableCoordinate.init)
-        let countryCode = country.rawValue
-
         // Show detected plate immediately.
         detectedPlate = plate
 
@@ -175,7 +191,7 @@ final class ScanViewModel {
                !lookupQueue.items.contains(where: { $0.plate == plate }) {
                 let item = PlateQueueItem(
                     plate: plate,
-                    country: countryCode,
+                    country: country,
                     location: codableLocation,
                     enqueuedAt: Date(),
                     capturedFrameFileName: nil,
@@ -210,14 +226,14 @@ final class ScanViewModel {
 
         // Skip if plate was recently rate-limited — write plate-only and skip API.
         if let cooldownUntil = cooldownPlates[plate], Date() < cooldownUntil {
-            storePlateOnly(plate: plate, location: location, capturedFrame: capturedFrame)
+            storePlateOnly(plate: plate, country: country, location: location, capturedFrame: capturedFrame)
             return
         }
         cooldownPlates = cooldownPlates.filter { Date() < $0.value }
 
         // Plate-only mode — store without API call.
         if !isLookupEnabled {
-            storePlateOnly(plate: plate, location: location, capturedFrame: capturedFrame)
+            storePlateOnly(plate: plate, country: country, location: location, capturedFrame: capturedFrame)
             return
         }
 
@@ -228,7 +244,7 @@ final class ScanViewModel {
         let photoFileName = saveFrameIfNeeded(capturedFrame, plate: plate)
         let item = PlateQueueItem(
             plate: plate,
-            country: countryCode,
+            country: country,
             location: codableLocation,
             enqueuedAt: Date(),
             capturedFrameFileName: photoFileName,
@@ -249,7 +265,10 @@ final class ScanViewModel {
             completion(false)
             return
         }
-        let country = record.vehicleData?.country ?? "ES"
+        let country = record.country
+            ?? record.vehicleData
+            .flatMap { PlateCountry(rawValue: $0.country) }
+            ?? selectedCountry
         let coord = isSendLocationEnabled ? currentLocation : nil
         NetworkService.shared.fetchVehicle(
             plate: plate,
@@ -340,7 +359,10 @@ final class ScanViewModel {
 
     // MARK: - Private
 
-    private func storePlateOnly(plate: String, location: CLLocationCoordinate2D?, capturedFrame: UIImage?) {
+    private func storePlateOnly(plate: String,
+                                country: PlateCountry,
+                                location: CLLocationCoordinate2D?,
+                                capturedFrame: UIImage?) {
         let photoFileName = saveFrameIfNeeded(capturedFrame, plate: plate)
         let sighting = Sighting(
             location: location.map(CodableCoordinate.init),
@@ -349,6 +371,7 @@ final class ScanViewModel {
         )
         let record = PlateScanRecord(
             plate: plate,
+            country: country,
             vehicleData: nil,
             sightings: [sighting]
         )
@@ -360,6 +383,7 @@ final class ScanViewModel {
         // If the plate already exists (e.g. a prior lookup failed and this
         // is a retry after re-scan), update in place — don't duplicate rows.
         if let idx = scanRecords.firstIndex(where: { $0.plate == item.plate }) {
+            scanRecords[idx].country = item.country
             scanRecords[idx].vehicleData = vehicleData
             if vehicleData != nil {
                 scanRecords[idx].lastLookupAttempt = Date()
@@ -375,6 +399,7 @@ final class ScanViewModel {
         )
         var record = PlateScanRecord(
             plate: item.plate,
+            country: item.country,
             vehicleData: vehicleData,
             sightings: [sighting]
         )
