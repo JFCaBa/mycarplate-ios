@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import CoreGraphics
 
 enum PlateCountry: String, CaseIterable, Codable {
     case bulgaria = "BG"
@@ -21,6 +22,7 @@ enum PlateCountry: String, CaseIterable, Codable {
     case norway = "NO"
     case poland = "PL"
     case portugal = "PT"
+    case russia = "RU"
     case turkey = "TR"
     case ukraine = "UA"
     case uk = "UK"
@@ -42,6 +44,7 @@ enum PlateCountry: String, CaseIterable, Codable {
         case .norway: return "Norway"
         case .poland: return "Poland"
         case .portugal: return "Portugal"
+        case .russia: return "Russia"
         case .turkey: return "Türkiye"
         case .ukraine: return "Ukraine"
         case .uk: return "United Kingdom"
@@ -77,8 +80,27 @@ final class PlateValidator {
         "ECAT", "EAND", "EPV", "EGAL", "EEUS", "EVAL",
     ]
 
-    /// Country-specific variant: only strips if the remainder is valid for the given country.
-    static func cleanEUBandPrefix(_ raw: String, for country: PlateCountry) -> String {
+    /// Removes country-specific OCR noise (the EU blue-band prefix, or Russia's
+    /// "RUS" region-box suffix) from a read, but only when the remainder is a
+    /// valid plate for the given country — never turning a bad read into a
+    /// different-looking bad read. Input is expected pre-filtered to
+    /// alphanumerics (see ScanViewModel.processRecognizedText).
+    static func sanitizePlateText(_ raw: String, for country: PlateCountry) -> String {
+        // Russia has no EU blue band, but the region box on the right of the
+        // plate carries the country marker "RUS" (below the 2-3 digit region
+        // code). Vision often glues it onto the read, e.g. "A029KC155RUS".
+        // Strip a trailing "RUS" when the remainder still validates so the
+        // region code survives. Prefix-band logic below never applies to RU.
+        if country == .russia {
+            if raw.hasSuffix("RUS") {
+                let stripped = String(raw.dropLast(3))
+                if isValid(plate: stripped, for: country) {
+                    return stripped
+                }
+            }
+            return raw
+        }
+
         let maxStrip = min(4, raw.count - 4)
         guard maxStrip > 0 else { return raw }
 
@@ -119,7 +141,7 @@ final class PlateValidator {
     // (see below), and the omission of two patterns that admit OCR noise — the
     // E-trailer `^E\d{4}[A-Z]$` (unreachable behind the prefix guard) and the
     // catch-all `^[A-Z]{1,2}\d{4}[A-Z]{3}$` (matches non-format reads like
-    // X0662CRV; legitimate prefixed reads are recovered by cleanEUBandPrefix).
+    // X0662CRV; legitimate prefixed reads are recovered by sanitizePlateText).
     //
     // This is deliberately not auto-detection: several formats overlap, so the
     // user-selected country is always sent to the backend.
@@ -220,6 +242,16 @@ final class PlateValidator {
         .ukraine: [
             #"^[A-Z]{2}\d{4}[A-Z]{2}$"#,
         ],
+        // Russian type-1 civilian plate: letter + 3 digits + 2 letters + a 2-3
+        // digit region code, e.g. A029KC155. Restricted to the 12 Latin
+        // look-alikes of the Cyrillic plate alphabet (АВЕКМНОРСТУХ) — Vision
+        // reads the Cyrillic glyphs as these Latin letters, and the backend's
+        // isRussianPlate pins exactly the same set. The region code is required:
+        // it disambiguates A029KC155 from A029KC777. Mirrors
+        // api/src/providers/ru/plateFormat.ts.
+        .russia: [
+            #"^[ABEKMHOPCTYX]\d{3}[ABEKMHOPCTYX]{2}\d{2,3}$"#,
+        ],
     ]
 
     static func isValid(plate: String, for country: PlateCountry) -> Bool {
@@ -262,5 +294,71 @@ final class PlateValidator {
               let range = Range(match.range(at: 1), in: value)
         else { return nil }
         return String(value[range])
+    }
+}
+
+/// Reassembles multi-part Vision reads into full plate candidates.
+///
+/// Only Russia needs this today: the 2-3 digit region code (with a small "RUS"
+/// marker) sits in a box to the RIGHT of the main text and comes back as its
+/// own Vision observation, so the main section validates only once the region
+/// is appended (e.g. "A029KC" + "155" → "A029KC155"). Kept out of the camera
+/// controller and free of UIKit so the pairing heuristics are unit-tested
+/// directly, and gated by country so the O(n²) pairing is skipped entirely for
+/// every other country's scans.
+enum PlateOCRAssembler {
+
+    struct Observation: Equatable {
+        let text: String
+        let box: CGRect
+
+        init(text: String, box: CGRect) {
+            self.text = text
+            self.box = box
+        }
+    }
+
+    // The Russian main section (letter + 3 digits + 2 letters) that a region
+    // box may be appended to — the full plate regex minus the trailing region.
+    private static let ruMainSection = #"^[ABEKMHOPCTYX]\d{3}[ABEKMHOPCTYX]{2}$"#
+
+    /// Extra "main + region" candidates for the selected country. Empty for any
+    /// country other than Russia, and for Russia whenever no right-adjacent,
+    /// same-height region box is found next to a valid main section.
+    static func regionJoinCandidates(from observations: [Observation],
+                                     country: PlateCountry) -> [Observation] {
+        guard country == .russia, observations.count >= 2 else { return [] }
+
+        var result: [Observation] = []
+        for left in observations {
+            let leftAlnum = left.text.uppercased().filter { $0.isLetter || $0.isNumber }
+            // Only pair onto a genuine RU main section, so a stray numeric
+            // fragment next to another country's plate can never be glued into
+            // an invented plate (e.g. Norway "AB123" + "45").
+            guard leftAlnum.range(of: ruMainSection, options: .regularExpression) != nil else { continue }
+
+            for right in observations {
+                let rightAlnum = right.text.uppercased().filter { $0.isLetter || $0.isNumber }
+                let rightDigits = rightAlnum.filter { $0.isNumber }
+                // Region box shape: 2-3 digits, optionally a trailing "RUS".
+                guard (2...3).contains(rightDigits.count),
+                      rightAlnum == rightDigits || rightAlnum == rightDigits + "RUS" else { continue }
+                // Region box begins to the RIGHT of the main text (this also
+                // excludes pairing an observation with itself).
+                guard right.box.minX >= left.box.maxX else { continue }
+                let avgHeight = (left.box.height + right.box.height) / 2
+                guard avgHeight > 0 else { continue }
+                // Close horizontally and roughly on the same baseline.
+                let gap = right.box.minX - left.box.maxX
+                guard gap < avgHeight * 1.2,
+                      abs(left.box.midY - right.box.midY) < avgHeight * 0.5 else { continue }
+                let heightRatio = min(left.box.height, right.box.height) / max(left.box.height, right.box.height)
+                guard heightRatio > 0.5 else { continue }
+
+                result.append(Observation(text: left.text + right.text,
+                                          box: left.box.union(right.box)))
+            }
+        }
+        return result
     }
 }

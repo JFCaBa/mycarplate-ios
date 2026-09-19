@@ -138,7 +138,7 @@ final class ScanViewModel {
         // and Vision may emit either "GR-AP" or "GR AP" depending on the font.
         let raw = text.uppercased().filter { $0.isLetter || $0.isNumber }
         let country = selectedCountry
-        let plate = PlateValidator.cleanEUBandPrefix(raw, for: country)
+        let plate = PlateValidator.sanitizePlateText(raw, for: country)
 
 //        print("[ScanVM] raw=\(raw) plate=\(plate) country=\(country.rawValue) valid=\(PlateValidator.isValid(plate: plate, for: country)) hasLocation=\(currentLocation != nil)")
 

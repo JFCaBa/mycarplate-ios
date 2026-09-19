@@ -15,6 +15,13 @@ final class ScanViewController: UIViewController {
     private var viewModel: ScanViewModel!
     private var subscriptions = Set<AnyCancellable>()
 
+    /// Mirror of the view model's selected country, cached so the camera
+    /// callback (which runs off the main thread) can cheaply decide whether to
+    /// attempt country-specific OCR reassembly. Written on main in bindViewModel;
+    /// a stale read only skips or adds a candidate that processRecognizedText
+    /// re-validates against the real country anyway, so it never affects results.
+    private var activeScanCountry: PlateCountry = .spain
+
     private var captureSession: AVCaptureSession!
     private var previewLayer: AVCaptureVideoPreviewLayer!
     private var videoCaptureDevice: AVCaptureDevice?
@@ -159,6 +166,7 @@ final class ScanViewController: UIViewController {
         Publishers.CombineLatest(viewModel.$selectedCountry, viewModel.$availableCountries)
             .receive(on: RunLoop.main)
             .sink { [weak self] country, _ in
+                self?.activeScanCountry = country
                 self?.countryButton.title = "\(country.flag) \(country.rawValue)"
                 self?.countryButton.accessibilityLabel = "Country: \(country.displayName)"
             }
@@ -514,6 +522,19 @@ extension ScanViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
                     let heightRatio = min(top.box.height, bottom.box.height) / max(top.box.height, bottom.box.height)
                     guard heightRatio > 0.7 else { continue }
                     matches.append((top.text + bottom.text, top.box.union(bottom.box)))
+                }
+            }
+
+            // Russian plates carry the region code in a separate box to the
+            // RIGHT of the main text (e.g. "A029KC" | "155" over a small "RUS").
+            // Vision emits it as its own observation, so the main read fails
+            // validation until the region is appended. Gated to Russia so the
+            // pairing is skipped entirely for every other country's scans; the
+            // heuristics live in PlateOCRAssembler (unit-tested there).
+            if self?.activeScanCountry == .russia {
+                let obs = observations.map { PlateOCRAssembler.Observation(text: $0.text, box: $0.box) }
+                for joined in PlateOCRAssembler.regionJoinCandidates(from: obs, country: .russia) {
+                    matches.append((joined.text, joined.box))
                 }
             }
 

@@ -58,6 +58,9 @@ playground.xcworkspace
 *.dSYM
 *.orig
 
+# Multi-agent consensus review artifacts (local only)
+.consenso/
+
 # Firebase / GoogleService
 GoogleService-Info.plist
 
