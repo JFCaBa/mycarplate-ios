@@ -29,7 +29,7 @@ final class SettingsViewController: UITableViewController {
         var footer: String? {
             switch self {
             case .recognition:
-                return "Minimum confidence required to accept a plate. Lower values trigger captures more often but may produce false reads; higher values are stricter but slower to fire."
+                return "How many camera frames must read the same plate before it is accepted. Higher values filter out misread letters and digits but need the plate in view a little longer; 1 accepts the first read."
             case .captureArea:
                 return "How much of the car to capture around the plate, in multiples of plate size. Width is symmetric; above/below adjust the vertical crop independently so you can bias toward the hood or rear."
             case .watchlist:
@@ -251,13 +251,13 @@ final class SettingsViewController: UITableViewController {
         let cell = tableView.dequeueReusableCell(withIdentifier: SliderSettingCell.reuseIdentifier) as! SliderSettingCell
         cell.selectionStyle = .none
         cell.configure(
-            title: "Confidence",
-            range: ScanRecognitionConfig.confidenceRange,
-            value: ScanRecognitionConfig.confidence,
-            step: 0.05,
-            formatter: { String(format: "%.2f", $0) }
+            title: "Reads to confirm",
+            range: Float(ScanRecognitionConfig.requiredReadsRange.lowerBound)...Float(ScanRecognitionConfig.requiredReadsRange.upperBound),
+            value: Float(ScanRecognitionConfig.requiredReads),
+            step: 1,
+            formatter: { String(Int($0.rounded())) }
         )
-        cell.onChange = { ScanRecognitionConfig.setConfidence($0) }
+        cell.onChange = { ScanRecognitionConfig.setRequiredReads(Int($0.rounded())) }
         return cell
     }
 

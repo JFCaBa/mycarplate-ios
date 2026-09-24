@@ -5,28 +5,39 @@
 
 import Foundation
 
-/// User-tunable confidence threshold for the OCR triggers.
+/// User-tunable number of agreeing frames needed before a plate read is
+/// accepted (see `PlateReadConsensus`).
 ///
-/// Both the live `.fast` Vision pass (which decides when to capture a frame)
-/// and the `.accurate` follow-up pass (which decides what text to keep) reject
-/// observations and candidates below this value. Lowering it makes the camera
-/// fire on more frames; raising it filters out borderline reads.
+/// This replaces the old confidence slider: Vision's `.accurate` confidence
+/// is quantized (1.0 / 0.5 / 0.3) and misreads come back at 1.0, so a
+/// threshold between 0.5 and 0.95 filtered nothing. Requiring the same read
+/// on several frames is what actually catches single-character misreads.
 enum ScanRecognitionConfig {
 
-    static let confidenceDefault: Float = 0.75
-    static let confidenceRange: ClosedRange<Float> = 0.5...0.95
+    static let requiredReadsDefault = 2
+    static let requiredReadsRange: ClosedRange<Int> = 1...5
 
-    private static let confidenceKey = "plateRecognitionConfidence"
+    /// Observations below this are dropped outright. Fixed, not user-tunable:
+    /// with quantized confidence it only discards the 0.3 garbage reads.
+    static let minimumObservationConfidence: Float = 0.5
 
-    static var confidence: Float {
-        guard UserDefaults.standard.object(forKey: confidenceKey) != nil else {
-            return confidenceDefault
+    private static let requiredReadsKey = "plateRecognitionRequiredReads"
+    private static let legacyConfidenceKey = "plateRecognitionConfidence"
+
+    static var requiredReads: Int {
+        guard UserDefaults.standard.object(forKey: requiredReadsKey) != nil else {
+            return requiredReadsDefault
         }
-        return UserDefaults.standard.float(forKey: confidenceKey)
+        return UserDefaults.standard.integer(forKey: requiredReadsKey)
     }
 
-    static func setConfidence(_ value: Float) {
-        let clamped = min(max(value, confidenceRange.lowerBound), confidenceRange.upperBound)
-        UserDefaults.standard.set(clamped, forKey: confidenceKey)
+    static func setRequiredReads(_ value: Int) {
+        let clamped = min(max(value, requiredReadsRange.lowerBound), requiredReadsRange.upperBound)
+        UserDefaults.standard.set(clamped, forKey: requiredReadsKey)
+    }
+
+    /// Drops the orphaned setting of the removed confidence slider.
+    static func removeLegacySettings() {
+        UserDefaults.standard.removeObject(forKey: legacyConfidenceKey)
     }
 }

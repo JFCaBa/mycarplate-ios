@@ -92,7 +92,7 @@ enum WatchlistCSVParser {
         return !(hasLetter && hasDigit)
     }
 
-    /// Mirrors `ScanViewModel.processRecognizedText` normalization: uppercase,
+    /// Mirrors `PlateReadResolver.resolve` normalization: uppercase,
     /// keep only letters and digits.
     static func normalizePlate(_ raw: String) -> String {
         raw.uppercased().filter { $0.isLetter || $0.isNumber }

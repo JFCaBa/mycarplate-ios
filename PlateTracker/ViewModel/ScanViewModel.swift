@@ -132,20 +132,15 @@ final class ScanViewModel {
         UserDefaults.standard.set(country.rawValue, forKey: "selectedCountry")
     }
 
-    func processRecognizedText(_ text: String, capturedFrame: UIImage?) {
-        // Drop spaces, dashes, dots, slashes — anything that isn't a letter or
-        // digit. Historic Spanish motorcycle plates render as "GR-AP" / "7726"
-        // and Vision may emit either "GR-AP" or "GR AP" depending on the font.
-        let raw = text.uppercased().filter { $0.isLetter || $0.isNumber }
+    /// Records a plate the scanner has already resolved (PlateReadResolver)
+    /// and confirmed over several frames (PlateReadConsensus).
+    /// `resolvedFor` is the country the camera resolved it against; a read
+    /// that lands after a country switch is dropped (FR and IT, for one, share
+    /// a format, so re-validating alone wouldn't catch it).
+    func processResolvedPlate(_ plate: String, country resolvedFor: PlateCountry, capturedFrame: UIImage?) {
         let country = selectedCountry
-        let plate = PlateValidator.sanitizePlateText(raw, for: country)
-
-//        print("[ScanVM] raw=\(raw) plate=\(plate) country=\(country.rawValue) valid=\(PlateValidator.isValid(plate: plate, for: country)) hasLocation=\(currentLocation != nil)")
-
-        guard PlateValidator.isValid(plate: plate, for: country) else {
-//            print("[ScanVM] ❌ Not a valid \(country.rawValue) plate: '\(plate)'")
-            return
-        }
+        guard resolvedFor == country,
+              PlateValidator.isValid(plate: plate, for: country) else { return }
 
         // Location is best-effort — scanning proceeds without it (services denied
         // or still warming up). Sightings without a location are stored with nil

@@ -15,12 +15,19 @@ final class ScanViewController: UIViewController {
     private var viewModel: ScanViewModel!
     private var subscriptions = Set<AnyCancellable>()
 
-    /// Mirror of the view model's selected country, cached so the camera
-    /// callback (which runs off the main thread) can cheaply decide whether to
-    /// attempt country-specific OCR reassembly. Written on main in bindViewModel;
-    /// a stale read only skips or adds a candidate that processRecognizedText
-    /// re-validates against the real country anyway, so it never affects results.
+    /// Serial queue for sample buffers; owns the OCR state below. Main only
+    /// writes that state by hopping onto this queue, so there's no data race.
+    private let videoQueue = DispatchQueue(label: "videoQueue")
+
+    /// Mirror of the view model's selected country, used by the camera callback
+    /// to resolve reads and gate country-specific OCR reassembly. Video queue
+    /// only (set from bindViewModel). Accepted reads carry the country they
+    /// were resolved for, so processResolvedPlate drops any that land after a
+    /// switch; the consensus is reset on the switch too.
     private var activeScanCountry: PlateCountry = .spain
+
+    /// Multi-frame vote over resolved reads. Video queue only.
+    private var readConsensus = PlateReadConsensus(requiredReads: ScanRecognitionConfig.requiredReads)
 
     private var captureSession: AVCaptureSession!
     private var previewLayer: AVCaptureVideoPreviewLayer!
@@ -84,6 +91,7 @@ final class ScanViewController: UIViewController {
         setupZoomControl()
         setupQueuePanel()
         setupFlashOverlay()
+        ScanRecognitionConfig.removeLegacySettings()
         setupCamera()
         bindViewModel()
     }
@@ -94,6 +102,13 @@ final class ScanViewController: UIViewController {
         // actively looking at the camera (or has the app fake-sleeping) and
         // doesn't want iOS to auto-lock and stop the capture session.
         UIApplication.shared.isIdleTimerDisabled = true
+
+        // Settings is pushed on top of this screen, so pick up a changed
+        // "Reads to confirm" value whenever we come back.
+        let requiredReads = ScanRecognitionConfig.requiredReads
+        videoQueue.async { [weak self] in
+            self?.readConsensus.requiredReads = requiredReads
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -166,7 +181,11 @@ final class ScanViewController: UIViewController {
         Publishers.CombineLatest(viewModel.$selectedCountry, viewModel.$availableCountries)
             .receive(on: RunLoop.main)
             .sink { [weak self] country, _ in
-                self?.activeScanCountry = country
+                self?.videoQueue.async {
+                    guard let self = self, self.activeScanCountry != country else { return }
+                    self.activeScanCountry = country
+                    self.readConsensus.reset()
+                }
                 self?.countryButton.title = "\(country.flag) \(country.rawValue)"
                 self?.countryButton.accessibilityLabel = "Country: \(country.displayName)"
             }
@@ -325,7 +344,7 @@ final class ScanViewController: UIViewController {
 
         let videoOutput = AVCaptureVideoDataOutput()
         videoOutput.alwaysDiscardsLateVideoFrames = true
-        videoOutput.setSampleBufferDelegate(self, queue: DispatchQueue(label: "videoQueue"))
+        videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
         captureSession.addOutput(videoOutput)
 
         if let connection = videoOutput.connection(with: .video) {
@@ -440,6 +459,9 @@ final class ScanViewController: UIViewController {
 }
 
 extension ScanViewController {
+    /// Vision alternatives considered per observation (it returns up to 10).
+    fileprivate static let maxCandidatesPerObservation = 5
+
     /// True when all non-whitespace characters in the candidate sit at
     /// roughly the same height — a stand-in for "all from the same physical
     /// plate". Vision will sometimes merge text from adjacent regions (EU
@@ -474,6 +496,9 @@ extension ScanViewController {
 extension ScanViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        // Capture-clock time (monotonic), not wall-clock time of processing.
+        let frameTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+        guard frameTime.isFinite else { return }
 
         let request = VNRecognizeTextRequest { [weak self] (request, error) in
             if let error = error {
@@ -482,25 +507,28 @@ extension ScanViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
             }
             guard let results = request.results as? [VNRecognizedTextObservation] else { return }
 
-            let threshold = ScanRecognitionConfig.confidence
-            let observations: [(text: String, box: CGRect)] = results.compactMap { obs in
-                guard obs.confidence >= threshold,
-                      let cand = obs.topCandidates(1).first,
-                      cand.confidence >= threshold else { return nil }
+            // Vision's confidence is quantized (1.0 / 0.5 / 0.3) and misreads
+            // come back at 1.0, so this fixed floor only drops the garbage;
+            // accuracy comes from the alternatives + consensus below.
+            let observations: [(text: String, candidates: [String], box: CGRect)] = results.compactMap { obs in
+                guard obs.confidence >= ScanRecognitionConfig.minimumObservationConfidence else { return nil }
+                let candidates = obs.topCandidates(Self.maxCandidatesPerObservation)
+                guard let top = candidates.first else { return nil }
                 // Reject observations whose characters sit at clearly different
                 // heights — the OCR sometimes glues "L" + "E" (band/sticker)
                 // onto plate digits "7302" because they roughly align
                 // horizontally. Real plate text has uniform character height.
-                guard ScanViewController.charactersHaveConsistentHeight(in: cand) else { return nil }
-                return (cand.string, obs.boundingBox)
+                guard ScanViewController.charactersHaveConsistentHeight(in: top) else { return nil }
+                // Vision's lower-ranked alternatives are often the right read
+                // when the top one has a misread character.
+                return (top.string, candidates.map(\.string), obs.boundingBox)
             }
-            guard !observations.isEmpty else { return }
 
             // Two-line plates (Spanish motorcycle, square plates) come back as
             // separate Vision observations — neither line passes validation on
             // its own. Pair vertically-stacked observations with similar widths
             // and emit the joined text as an additional candidate.
-            var matches: [(String, CGRect)] = observations.map { ($0.text, $0.box) }
+            var matches: [(candidates: [String], box: CGRect)] = observations.map { ($0.candidates, $0.box) }
             for i in 0..<observations.count {
                 for j in 0..<observations.count where i != j {
                     let top = observations[i]
@@ -521,9 +549,12 @@ extension ScanViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
                     // gluing band/sticker text to the plate.
                     let heightRatio = min(top.box.height, bottom.box.height) / max(top.box.height, bottom.box.height)
                     guard heightRatio > 0.7 else { continue }
-                    matches.append((top.text + bottom.text, top.box.union(bottom.box)))
+                    matches.append(([top.text + bottom.text], top.box.union(bottom.box)))
                 }
             }
+
+            guard let self = self else { return }
+            let country = self.activeScanCountry
 
             // Russian plates carry the region code in a separate box to the
             // RIGHT of the main text (e.g. "A029KC" | "155" over a small "RUS").
@@ -531,14 +562,22 @@ extension ScanViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
             // validation until the region is appended. Gated to Russia so the
             // pairing is skipped entirely for every other country's scans; the
             // heuristics live in PlateOCRAssembler (unit-tested there).
-            if self?.activeScanCountry == .russia {
+            if country == .russia {
                 let obs = observations.map { PlateOCRAssembler.Observation(text: $0.text, box: $0.box) }
                 for joined in PlateOCRAssembler.regionJoinCandidates(from: obs, country: .russia) {
-                    matches.append((joined.text, joined.box))
+                    matches.append(([joined.text], joined.box))
                 }
             }
 
-            self?.handleMatches(matches, pixelBuffer: pixelBuffer)
+            let reads = matches.compactMap { match in
+                PlateReadResolver.resolveFirst(match.candidates, for: country)
+                    .map { PlateReadConsensus.Read(plate: $0, box: match.box) }
+            }
+            // Every frame goes through the vote (even an empty one) so its
+            // clock keeps pruning stale reads.
+            let accepted = self.readConsensus.register(reads, at: frameTime)
+            guard !accepted.isEmpty else { return }
+            self.handleAcceptedReads(accepted, country: country, pixelBuffer: pixelBuffer)
         }
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["en-US"]
@@ -556,15 +595,18 @@ extension ScanViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
 // MARK: - Frame processing
 
 extension ScanViewController {
-    func handleMatches(_ matches: [(String, CGRect)], pixelBuffer: CVPixelBuffer) {
+    /// Crops only reads the consensus accepted — the full-frame render is the
+    /// expensive part, so it's skipped on the (common) frames with no verdict.
+    func handleAcceptedReads(_ reads: [PlateReadConsensus.Read], country: PlateCountry,
+                             pixelBuffer: CVPixelBuffer) {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
         let image = UIImage(cgImage: cgImage)
 
-        for (text, box) in matches {
-            let cropped = cropAroundPlate(image: image, normalizedBox: box)
+        for read in reads {
+            let cropped = cropAroundPlate(image: image, normalizedBox: read.box)
             DispatchQueue.main.async { [weak self] in
-                self?.viewModel.processRecognizedText(text, capturedFrame: cropped)
+                self?.viewModel.processResolvedPlate(read.plate, country: country, capturedFrame: cropped)
             }
         }
     }

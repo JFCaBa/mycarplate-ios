@@ -67,7 +67,7 @@ final class PlateValidator {
     /// of the plate text — country codes plus Spanish regional badges. Single-
     /// letter country codes also catch common Vision mis-reads of the band
     /// glyph (e.g. "E" reads as "D" or "F" on some frames).
-    private static let euBandPrefixes: Set<String> = [
+    static let euBandPrefixes: Set<String> = [
         // Country codes
         "E", "ES", "F", "FR", "D", "DE", "GB", "UK", "NL",
         "N", "NO", "P", "PT", "I", "IT", "B", "BE", "A", "AT",
@@ -84,7 +84,7 @@ final class PlateValidator {
     /// "RUS" region-box suffix) from a read, but only when the remainder is a
     /// valid plate for the given country — never turning a bad read into a
     /// different-looking bad read. Input is expected pre-filtered to
-    /// alphanumerics (see ScanViewModel.processRecognizedText).
+    /// alphanumerics (see PlateReadResolver.resolve).
     static func sanitizePlateText(_ raw: String, for country: PlateCountry) -> String {
         // Russia has no EU blue band, but the region box on the right of the
         // plate carries the country marker "RUS" (below the 2-3 digit region
@@ -126,8 +126,7 @@ final class PlateValidator {
                 let prefix = String(raw.prefix(length))
                 guard prefix.allSatisfy({ $0.isLetter }) else { continue }
                 let stripped = String(raw.dropFirst(length))
-                if stripped.range(of: #"^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$"#,
-                                  options: .regularExpression) != nil {
+                if matches(spainStrictModern, stripped) {
                     return stripped
                 }
             }
@@ -254,6 +253,19 @@ final class PlateValidator {
         ],
     ]
 
+    // Compiled once: isValid runs on the video queue for every OCR candidate
+    // (and every correction variant), so per-call regex compilation adds up.
+    // NSRegularExpression is immutable and safe to share across threads.
+    private static let compiledPatterns: [PlateCountry: [NSRegularExpression]] =
+        patterns.mapValues { $0.map { try! NSRegularExpression(pattern: $0) } }
+    private static let spainStrictModern = try! NSRegularExpression(pattern: #"^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$"#)
+    private static let irishModern = try! NSRegularExpression(pattern: #"^(?:1[3-9]|[2-9]\d)[12]([A-Z]{1,2})\d{1,6}$"#)
+    private static let irishHistoric = try! NSRegularExpression(pattern: #"^(?:8[7-9]|9\d|0\d|1[0-2])([A-Z]{1,2})\d{1,6}$"#)
+
+    private static func matches(_ expression: NSRegularExpression, _ value: String) -> Bool {
+        expression.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+
     static func isValid(plate: String, for country: PlateCountry) -> Bool {
         // No legitimate Spanish province code or modern format starts with E
         // or D; if a "valid"-looking plate begins with one, it's almost
@@ -273,20 +285,17 @@ final class PlateValidator {
                 && body.contains { $0.isLetter }
         }
         if country == .ireland {
-            let modern = firstCapture(in: plate, pattern: #"^(?:1[3-9]|[2-9]\d)[12]([A-Z]{1,2})\d{1,6}$"#)
-            let historic = firstCapture(in: plate, pattern: #"^(?:8[7-9]|9\d|0\d|1[0-2])([A-Z]{1,2})\d{1,6}$"#)
+            let modern = firstCapture(in: plate, expression: irishModern)
+            let historic = firstCapture(in: plate, expression: irishHistoric)
             guard let county = modern ?? historic else { return false }
             return irishCountyCodes.contains(county)
         }
-        guard let countryPatterns = patterns[country] else { return false }
-        return countryPatterns.contains { pattern in
-            plate.range(of: pattern, options: .regularExpression) != nil
-        }
+        guard let countryPatterns = compiledPatterns[country] else { return false }
+        return countryPatterns.contains { matches($0, plate) }
     }
 
-    private static func firstCapture(in value: String, pattern: String) -> String? {
-        guard let expression = try? NSRegularExpression(pattern: pattern),
-              let match = expression.firstMatch(
+    private static func firstCapture(in value: String, expression: NSRegularExpression) -> String? {
+        guard let match = expression.firstMatch(
                 in: value,
                 range: NSRange(value.startIndex..., in: value)
               ),
