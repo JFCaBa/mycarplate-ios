@@ -158,4 +158,25 @@ final class PlateCountryTests: XCTestCase {
         XCTAssertEqual(record.plate, "1234BCD")
         XCTAssertNil(record.country)
     }
+
+    func testUKAcceptsOlderPersonalisedAndNorthernIrishPlates() {
+        for plate in ["AB12CDE", "DE10ABC", "M150HPF", "A1ABC", "ATK117B", "ABC1D", "BUG1", "1FMC", "CSK325", "343NRT", "RF7829", "1234AB", "NRZ1640", "EMZ3867", "101D234"] {
+            XCTAssertTrue(PlateValidator.isValid(plate: plate, for: .uk), plate)
+        }
+    }
+
+    func testUKRejectsPartialReadsRoadNumbersAndForeignShapes() {
+        for plate in ["AB12", "12CDE", "F1", "M25", "A40", "A4074", "320D", "1234KXL", "ABC1234", "0123KXL", "XHJ52TN", "LKI6USM", "A01AAA", "ABCDEFG"] {
+            XCTAssertFalse(PlateValidator.isValid(plate: plate, for: .uk), plate)
+        }
+    }
+
+    func testUKBandCleanupNeverShortensAReadIntoAnOlderPlate() {
+        XCTAssertEqual(PlateValidator.sanitizePlateText("GBAB12CDE", for: .uk), "AB12CDE")
+        XCTAssertEqual(PlateValidator.sanitizePlateText("GBNRZ1640", for: .uk), "NRZ1640")
+        XCTAssertEqual(PlateValidator.sanitizePlateText("UKM150HPF", for: .uk), "M150HPF")
+        for plate in ["DE10ABC", "FR12ABC", "A123BCD", "DE10AB", "NO12", "GB12AB"] {
+            XCTAssertEqual(PlateValidator.sanitizePlateText(plate, for: .uk), plate)
+        }
+    }
 }

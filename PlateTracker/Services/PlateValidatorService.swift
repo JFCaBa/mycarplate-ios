@@ -109,6 +109,12 @@ final class PlateValidator {
             let prefix = String(raw.prefix(length))
             guard euBandPrefixes.contains(prefix) else { continue }
             let stripped = String(raw.dropFirst(length))
+            // UK: older series are so short that a real plate minus its first
+            // letters is often another valid one (DE10ABC → E10ABC), so only a
+            // current plate may be left behind — or any 7-character one after
+            // GB/UK, since no UK plate is 9 characters long.
+            if country == .uk && !matches(ukCurrent, stripped)
+                && !(["GB", "UK"].contains(prefix) && stripped.count == 7) { continue }
             if isValid(plate: stripped, for: country) {
                 return stripped
             }
@@ -226,8 +232,19 @@ final class PlateValidator {
             #"^[A-Z]{3}\d{2}[A-Z]$"#,
             #"^[A-Z]\d{2}[A-Z]{3}$"#,
         ],
+        // Mirrors the backend's UK series, minus the shapes a camera produces
+        // without a plate in view: halves of a current plate (AB12, 12CDE),
+        // road numbers and model badges (A40, M25, 320D).
         .uk: [
-            #"^[A-Z]{2}\d{2}[A-Z]{3}$"#,
+            #"^[A-Z]{2}\d{2}[A-Z]{3}$"#,                         // current, 2001+
+            #"^[A-Z][1-9]\d{0,2}[A-Z]{3}$"#,                     // prefix, 1983-2001
+            #"^[A-Z]{3}[1-9]\d{0,2}[A-Z]$"#,                     // suffix, 1963-1983
+            #"^[A-Z]{2}[1-9]\d{2,3}$"#,                          // dateless: AB123, AB1234
+            #"^[A-Z]{3}[1-9]\d{0,2}$"#,                          // dateless: BUG1, CSK325
+            #"^[1-9]\d{1,3}[A-Z]{2}$"#,                          // dateless: 12AB, 1234AB
+            #"^[1-9](?:\d{2})?[A-Z]{3}$"#,                       // dateless: 1FMC, 343NRT
+            #"^[A-Z](?:[IZ][A-Z]|[A-Z][IZ])[1-9]\d{3}$"#,        // Northern Ireland: NRZ1640
+            #"^[1-9]\d{2}[DX]\d{3}$"#,                          // diplomatic
         ],
         .norway: [
             #"^[A-Z]{2}\d{3,5}$"#,
@@ -259,6 +276,7 @@ final class PlateValidator {
     private static let compiledPatterns: [PlateCountry: [NSRegularExpression]] =
         patterns.mapValues { $0.map { try! NSRegularExpression(pattern: $0) } }
     private static let spainStrictModern = try! NSRegularExpression(pattern: #"^\d{4}[BCDFGHJKLMNPRSTVWXYZ]{3}$"#)
+    private static let ukCurrent = try! NSRegularExpression(pattern: #"^[A-Z]{2}\d{2}[A-Z]{3}$"#)
     private static let irishModern = try! NSRegularExpression(pattern: #"^(?:1[3-9]|[2-9]\d)[12]([A-Z]{1,2})\d{1,6}$"#)
     private static let irishHistoric = try! NSRegularExpression(pattern: #"^(?:8[7-9]|9\d|0\d|1[0-2])([A-Z]{1,2})\d{1,6}$"#)
 
